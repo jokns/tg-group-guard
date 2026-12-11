@@ -3,6 +3,8 @@ import asyncio
 import io
 import logging
 import time
+
+import numpy as np
 import regex
 
 # Match Unicode Emoji (including composite emoji, flags and skin tone variants).
