@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}系统与操作日志{% endblock %}
 {% block content %}
-<h3>系统与操作日志</h3><p class="text-muted">仅记录必要操作，不记录消息内容或 Token；保留最近 7 天，每小时自动清理。</p>
+<h3>系统与操作日志</h3><p class="text-muted">仅记录必要操作。{% if log_retention_days == "0" %}日志永久保留。{% else %}日志保留最近 {{ log_retention_days }} 天，每小时自动清理。{% endif %}</p>
 <div class="mb-3"><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('audit_page') }}">全部</a>
-{% for key,name in [('system','系统'),('web_admin','Web 管理'),('tg_admin','TG 管理')] %}
+{% for key,name in [('system','系统'),('web_admin','网页管理'),('tg_admin','群组管理')] %}
 <a class="btn btn-sm btn-outline-primary" href="{{ url_for('audit_page',category=key) }}">{{ name }}</a>{% endfor %}</div>
-<div class="table-responsive"><table class="table table-striped table-sm"><thead><tr><th>时间（UTC）</th><th>类型</th><th>操作者</th><th>操作</th><th>对象</th><th>备注</th></tr></thead><tbody>
-{% set category_names = {'system':'系统日志','web_admin':'网页管理员','tg_admin':'TG 管理员'} %}
+<div class="table-responsive"><table class="table table-striped table-sm"><thead><tr><th>时间（协调世界时）</th><th>类型</th><th>操作者</th><th>操作</th><th>对象</th><th>备注</th></tr></thead><tbody>
+{% set category_names = {'system':'系统日志','web_admin':'网页管理员','tg_admin':'群组管理员'} %}
 {% set action_names = {
  'query_user':'查询用户', 'reset_warnings':'重置警告次数',
  'web_login_success':'管理员登录成功', 'web_login_failed':'管理员登录失败',
@@ -18,11 +18,38 @@
  'unban_user':'解除封禁', 'delete_message':'删除违规消息',
  'panel_open':'打开管理面板', 'admin_panel_open':'打开管理面板',
  'guarduser':'查询用户', 'guardchats':'查看管理群组',
- 'view_stats':'查看统计', 'unlock_ip':'解锁登录 IP',
+ 'view_stats':'查看统计', 'unlock_ip':'解锁登录地址',
  'add_keyword':'添加违禁词', 'delete_keyword':'删除违禁词',
+ 'verification_started':'开始入群验证', 'verification_timeout':'入群验证超时',
+ 'verification_passed':'入群验证通过', 'verification_failed':'入群验证失败',
+ 'verification_settings_changed':'修改验证设置', 'log_retention_changed':'修改日志保留期限',
  'toggle_keyword':'切换违禁词状态', 'add_auto_reply':'添加自动回复',
  'delete_auto_reply':'删除自动回复', 'toggle_auto_reply':'切换自动回复状态'
 } %}
-{% for r in rows %}<tr><td>{{ datetime.utcfromtimestamp(r['created_at']).strftime('%Y-%m-%d %H:%M:%S') }}</td><td>{{ category_names.get(r['category'], r['category']) }}</td><td>{{ r['actor'] }}</td><td>{{ action_names.get(r['action'], r['action']) }}</td><td>{{ r['target'] }}</td><td>{{ r['detail'] }}</td></tr>{% else %}<tr><td colspan="6">暂无记录</td></tr>{% endfor %}
+{% for r in rows %}
+{% set detail_key, separator, detail_value = r.detail.partition('=') %}
+<tr>
+    <td>{{ datetime.fromtimestamp(r.created_at, utc).strftime('%Y-%m-%d %H:%M:%S') }}</td>
+    <td>{{ category_names.get(r.category, '其他日志') }}</td>
+    <td>{{ '机器人' if r.actor == 'bot' else r.actor }}</td>
+    <td>{{ action_names.get(r.action, '其他操作') }}</td>
+    <td>
+        {% if r.action == 'verification_settings_changed' %}
+            {{ {'math': '数学验证', 'cloudflare': '网页人机验证'}.get(r.target, '其他验证方式') }}
+        {% elif r.action == 'log_retention_changed' %}
+            {{ '永久保留' if r.target == '0' else r.target ~ ' 天' }}
+        {% else %}
+            {{ r.target }}
+        {% endif %}
+    </td>
+    <td>
+        {% if detail_key == 'chat' and separator %}群组编号：{{ detail_value }}
+        {% elif detail_key == 'rows' and separator %}影响记录数：{{ detail_value }}
+        {% elif r.detail %}其他备注{% endif %}
+    </td>
+</tr>
+{% else %}
+<tr><td colspan="6">暂无记录</td></tr>
+{% endfor %}
 </tbody></table></div>
 {% endblock %}

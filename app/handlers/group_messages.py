@@ -1,18 +1,17 @@
 import re
 import logging
+from html import escape
 from datetime import datetime, timezone, timedelta
-from telegram import Update, ChatPermissions
+from telegram import Update, ChatPermissions, MessageEntity
 from telegram.ext import ContextTypes, MessageHandler, filters
-from app.database import get_conn
+from app.database import get_conn, get_setting, parse_warning_decay_days, record_violation
 from app.config import Config
 
 def _get_max_warnings():
-    from app.database import get_setting
     val = get_setting("max_warnings", "")
     return int(val) if val and val.isdigit() else Config.MAX_WARNINGS
 
 def _get_warning_limit_action():
-    from app.database import get_setting
     action = get_setting('warning_limit_action', 'ban')
     return action if action in ('ban', 'kick', 'ban_and_kick') else 'ban'
 
@@ -60,7 +59,6 @@ async def _delete_final_moderation_notice(context: ContextTypes.DEFAULT_TYPE):
 
 
 def _get_mute_duration():
-    from app.database import get_setting
     val = get_setting("mute_duration", "")
     return int(val) if val and val.isdigit() else Config.MUTE_DURATION
 
@@ -72,7 +70,6 @@ SHORT_URLS = ["bit.ly", "t.cn", "goo.gl", "tinyurl.com", "short.link", "dlvr.it"
 
 def get_link_filter_settings():
     """读取链接过滤配置"""
-    from app.database import get_setting
     return {
         "enabled": get_setting("link_filter_enabled", "1") == "1",
         "tg_invite": get_setting("link_filter_tg_invite", "1") == "1",
@@ -101,49 +98,40 @@ def record_keyword_hit(keyword: str):
     conn.commit()
     conn.close()
 
-def sanitize_reason(reason: str) -> str:
-    """脱敏违规原因中的链接，防止广告链接在通知中被完整展示或预览"""
-    def _mask_url(m):
-        url = m.group(0)
-        clean = re.sub(r'^https?://', '', url, flags=re.IGNORECASE)
-        clean = re.sub(r'^www\.', '', clean, flags=re.IGNORECASE)
-        if len(clean) > 20:
-            return clean[:17] + "..."
-        return clean
-    return URL_PATTERN.sub(_mask_url, reason)
+LINKS_PROHIBITED_REASON = "本群禁止任何链接"
 
-def is_spam(text: str) -> tuple[bool, str]:
-    if not text:
+
+def sanitize_reason(reason: str) -> str:
+    """遮盖链接并转义动态原因，供群内 HTML 警告使用。"""
+    masked = URL_PATTERN.sub("[链接已隐藏]", reason)
+    masked = re.sub(r"(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,}[^\s]*", "[链接已隐藏]", masked)
+    return escape(masked)
+
+
+def is_spam(text: str, *, entity_urls: tuple[str, ...] = ()) -> tuple[bool, str]:
+    if not text and not entity_urls:
         return False, ""
-    lower = text.lower()
-    
+
+    link_settings = get_link_filter_settings()
+    urls = (entity_urls or URL_PATTERN.findall(text)) if link_settings["enabled"] else []
+    if urls and link_settings["all_url"]:
+        return True, LINKS_PROHIBITED_REASON
+
     # 动态读取数据库中的违禁词
-    blocked_keywords = get_blocked_keywords()
-    for kw in blocked_keywords:
+    lower = text.lower()
+    for kw in get_blocked_keywords():
         if kw.lower() in lower:
             record_keyword_hit(kw)
             return True, f"关键词拦截: {kw}"
-    
-    # 链接过滤
-    link_settings = get_link_filter_settings()
-    if link_settings["enabled"]:
-        urls = URL_PATTERN.findall(text)
-        if urls:
-            for url in urls:
-                # TG 邀请链接
-                if link_settings["tg_invite"] and TG_INVITE_PATTERN.search(url):
-                    return True, f"TG邀请链接: {url}"
-                # 短链接
-                if link_settings["short_url"]:
-                    for short in SHORT_URLS:
-                        if short in url.lower():
-                            return True, f"短链接: {url}"
-            # 过滤所有链接
-            if link_settings["all_url"]:
-                return True, f"包含链接: {urls[0]}"
-            if len(urls) >= 3:
-                return True, "消息包含过多链接"
-    
+
+    for url in urls:
+        if link_settings["tg_invite"] and TG_INVITE_PATTERN.search(url):
+            return True, "TG邀请链接 [链接已隐藏]"
+        if link_settings["short_url"] and any(short in url.lower() for short in SHORT_URLS):
+            return True, "短链接 [链接已隐藏]"
+    if len(urls) >= 3:
+        return True, "消息包含过多链接"
+
     if WECHAT_PATTERN.search(text):
         return True, "包含微信号"
     if PHONE_PATTERN.search(text):
@@ -159,7 +147,6 @@ _USER_MESSAGE_LOGS = {}
 
 def get_antiflood_settings():
     """读取防刷屏配置"""
-    from app.database import get_setting
     return {
         "enabled": get_setting("antiflood_enabled", "1") == "1",
         "seconds": int(get_setting("antiflood_seconds", "10")),
@@ -233,7 +220,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
     # 用户白名单：豁免违禁词、链接等内容过滤
-    from app.database import get_setting
     user_whitelist_str = get_setting("user_whitelist", "")
     if user_whitelist_str:
         whitelist_ids = {int(x.strip()) for x in user_whitelist_str.split(",") if x.strip().lstrip("-").isdigit()}
@@ -259,8 +245,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_admin:
         is_spam_flag, reason = False, ""
     else:
-        is_spam_flag, reason = is_spam(text)
-        if media_reason:
+        link_types = (MessageEntity.URL, MessageEntity.TEXT_LINK)
+        links = (update.message.parse_entities(link_types) if update.message.text
+                 else update.message.parse_caption_entities(link_types))
+        entity_urls = tuple(
+            entity.url if entity.type == MessageEntity.TEXT_LINK else visible_text
+            for entity, visible_text in links.items()
+        )
+        is_spam_flag, reason = is_spam(text, entity_urls=entity_urls)
+        if media_reason and reason != LINKS_PROHIBITED_REASON:
             is_spam_flag, reason = True, media_reason
     if not is_spam_flag:
         # 检查自动回复
@@ -279,18 +272,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         logger.error(f"Delete msg failed: {e}")
     
-    conn = get_conn()
-    c = conn.cursor()
-    c.execute("INSERT INTO violations (user_id, chat_id, message_text, reason) VALUES (?, ?, ?, ?)",
-              (user.id, chat_id, text[:500], reason))
-    c.execute("SELECT warning_count FROM users WHERE user_id = ?", (user.id,))
-    row = c.fetchone()
-    warnings = (row["warning_count"] if row else 0) + 1
-    c.execute("INSERT OR REPLACE INTO users (user_id, username, warning_count, passed_verification) VALUES (?, ?, ?, COALESCE((SELECT passed_verification FROM users WHERE user_id=?), 0))",
-              (user.id, user.username, warnings, user.id))
-    conn.commit()
-    conn.close()
-    
+    warnings = record_violation(user.id, user.username, chat_id, text[:500], reason)
+
     mention = user.mention_html()
     
     if is_admin:
@@ -362,9 +345,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 permissions=ChatPermissions(can_send_messages=False),
                 until_date=until_date
             )
+            decay_days = parse_warning_decay_days(get_setting("warning_decay_days", "0"))
+            decay_notice = f"\n每连续 {decay_days} 天未新增违规警告，警告次数减少 1 次。" if decay_days else ""
             warning_message = await context.bot.send_message(
                 chat_id,
-                f"⚠️ {mention} 的违规消息已被删除。\n<b>原因:</b> {sanitize_reason(reason)}\n<b>警告:</b> {warnings}/{_get_max_warnings()}\n达到上限将被{'踢出群组' if _get_warning_limit_action() == 'kick' else ('永久封禁并禁止重新加入' if _get_warning_limit_action() == 'ban_and_kick' else '永久封禁')}。",
+                f"⚠️ {mention} 的违规消息已被删除。\n<b>原因：</b>{sanitize_reason(reason)}\n<b>警告：</b>{warnings}/{_get_max_warnings()}\n达到上限将被{'踢出群组' if _get_warning_limit_action() == 'kick' else ('永久封禁并禁止重新加入' if _get_warning_limit_action() == 'ban_and_kick' else '永久封禁')}。{decay_notice}",
                 parse_mode="HTML", disable_web_page_preview=True
             )
             try:

@@ -4,12 +4,31 @@
 <h4 class="mb-4">🚫 违规记录</h4>
 
 <div class="card border-0 shadow-sm">
-    <div class="card-header bg-white d-flex justify-content-between align-items-center">
-        <span>共 {{ total }} 条记录</span>
-        <form class="d-flex" method="GET" action="{{ url_for('violations') }}">
-            <input type="text" name="search" class="form-control form-control-sm me-2" placeholder="搜索原因或内容" value="{{ search }}" style="width: 240px;">
-            <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-search"></i></button>
+    <div class="card-header bg-white">
+        <form class="d-flex flex-wrap align-items-end gap-2 mb-2" method="GET" action="{{ url_for('violations') }}">
+            <div>
+                <label class="form-label mb-1" for="violation_search">搜索原因或内容</label>
+                <input type="search" id="violation_search" name="search" class="form-control form-control-sm" value="{{ search }}">
+            </div>
+            <div>
+                <label class="form-label mb-1" for="violation_date">选择日期（协调世界时）</label>
+                <input type="date" id="violation_date" name="date" class="form-control form-control-sm" value="{{ selected_date }}">
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary">筛选</button>
+            <a class="btn btn-sm {{ 'btn-secondary' if selected_date == today else 'btn-outline-secondary' }}" href="{{ url_for('violations', date=today, search=search) }}">今天</a>
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('violations', search=search) }}">全部日期</a>
+            {% if history_dates %}
+            <details class="position-relative">
+                <summary class="btn btn-sm btn-outline-secondary">历史日期</summary>
+                <ul class="dropdown-menu show position-absolute overflow-auto" style="max-height: 16rem;">
+                    {% for day in history_dates %}
+                    <li><a class="dropdown-item{% if selected_date == day %} active{% endif %}" href="{{ url_for('violations', date=day, search=search) }}">{{ day }}</a></li>
+                    {% endfor %}
+                </ul>
+            </details>
+            {% endif %}
         </form>
+        <span>共 {{ total }} 条记录</span>
     </div>
     <div class="card-body p-0">
         <div class="table-responsive">
@@ -49,11 +68,11 @@
         <nav>
             <ul class="pagination pagination-sm justify-content-center mb-0">
                 <li class="page-item {% if page <= 1 %}disabled{% endif %}">
-                    <a class="page-link" href="{{ url_for('violations', page=page-1, search=search) }}">上一页</a>
+                    <a class="page-link" href="{{ url_for('violations', page=page-1, search=search, date=selected_date) }}">上一页</a>
                 </li>
                 <li class="page-item disabled"><span class="page-link">{{ page }} / {{ total_pages }}</span></li>
                 <li class="page-item {% if page >= total_pages %}disabled{% endif %}">
-                    <a class="page-link" href="{{ url_for('violations', page=page+1, search=search) }}">下一页</a>
+                    <a class="page-link" href="{{ url_for('violations', page=page+1, search=search, date=selected_date) }}">下一页</a>
                 </li>
             </ul>
         </nav>

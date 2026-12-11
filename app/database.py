@@ -1,5 +1,6 @@
 import sqlite3
 import os
+from contextlib import closing
 
 DB_PATH = os.getenv("DB_PATH", "/data/bot.db")
 
@@ -45,6 +46,23 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    # 从旧版违规日志恢复计时。日志已清理的用户从升级时开始计时。
+    c.execute("BEGIN IMMEDIATE")
+    columns = {row[1] for row in c.execute("PRAGMA table_info(users)")}
+    if "warning_decay_anchor" not in columns:
+        c.execute("ALTER TABLE users ADD COLUMN warning_decay_anchor INTEGER")
+        c.execute("""
+            WITH latest AS (
+                SELECT user_id, MAX(CAST(strftime('%s', created_at) AS INTEGER)) AS last_violation
+                FROM violations GROUP BY user_id
+            )
+            UPDATE users
+            SET warning_decay_anchor = COALESCE(
+                (SELECT last_violation FROM latest WHERE latest.user_id = users.user_id),
+                CAST(strftime('%s', 'now') AS INTEGER)
+            )
+            WHERE warning_count > 0
+        """)
     # 保存机器人发出的警告消息 ID，踢出/封禁后可清理历史警告。
     c.execute('''CREATE TABLE IF NOT EXISTS warning_messages (
         chat_id INTEGER NOT NULL,
@@ -185,6 +203,60 @@ def set_setting(key: str, value: str):
               (key, value))
     conn.commit()
     conn.close()
+
+def parse_warning_decay_days(value: str) -> int:
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return days if 0 < days <= 36500 else 0
+
+
+def _apply_warning_decay(conn, user_id=None):
+    row = conn.execute("SELECT value FROM settings WHERE key = 'warning_decay_days'").fetchone()
+    days = parse_warning_decay_days(row["value"]) if row else 0
+    if not days:
+        return
+
+    period = days * 86400
+    sql = """
+        UPDATE users
+        SET warning_count = MAX(0, warning_count - (CAST(strftime('%s', 'now') AS INTEGER)
+                                                   - warning_decay_anchor) / :period),
+            warning_decay_anchor = warning_decay_anchor + :period *
+                ((CAST(strftime('%s', 'now') AS INTEGER) - warning_decay_anchor) / :period)
+        WHERE warning_count > 0
+          AND warning_decay_anchor <= CAST(strftime('%s', 'now') AS INTEGER) - :period
+    """
+    if user_id is not None:
+        sql += " AND user_id = :user_id"
+    conn.execute(sql, {"period": period, "user_id": user_id})
+
+
+def decay_warnings():
+    with closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _apply_warning_decay(conn)
+
+
+def record_violation(user_id: int, username, chat_id: int, message_text: str, reason: str) -> int:
+    with closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _apply_warning_decay(conn, user_id)
+        conn.execute(
+            "INSERT INTO violations (user_id, chat_id, message_text, reason) VALUES (?, ?, ?, ?)",
+            (user_id, chat_id, message_text, reason),
+        )
+        conn.execute("""
+            INSERT INTO users (user_id, username, warning_count, warning_decay_anchor)
+            VALUES (?, ?, 1, CAST(strftime('%s', 'now') AS INTEGER))
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = excluded.username,
+                warning_count = COALESCE(users.warning_count, 0) + 1,
+                warning_decay_anchor = excluded.warning_decay_anchor
+        """, (user_id, username))
+        return conn.execute("SELECT warning_count FROM users WHERE user_id = ?", (user_id,)).fetchone()[0]
+
 
 def is_chat_allowed(chat_id: int) -> bool:
     """检查群是否在白名单中，未设置则不限制"""

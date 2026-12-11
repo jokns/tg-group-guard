@@ -434,7 +434,7 @@ async def verification_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if selected == correct_answer:
         c.execute("UPDATE verification_sessions SET status = 'passed' WHERE id = ?", (session_id,))
         c.execute("UPDATE direct_join_verifications SET status='passed' WHERE session_id=? AND status='pending'", (session_id,))
-        c.execute("INSERT OR REPLACE INTO users (user_id, username, passed_verification) VALUES (?, ?, 1)",
+        c.execute("INSERT INTO users (user_id, username, passed_verification) VALUES (?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username, passed_verification=1",
                   (user_id, update.effective_user.username))
         conn.commit()
         conn.close()

@@ -4,7 +4,7 @@ import asyncio
 from telegram import Update, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
 from telegram.ext import ApplicationBuilder, CommandHandler
 from app.config import Config
-from app.database import init_db
+from app.database import decay_warnings, init_db
 from app.db_maintenance import apply_pending_restore
 from app.handlers.join_request import chat_member_handler, my_chat_member_handler, verification_callback_handler
 from app.handlers.group_messages import message_handler
@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 def run_web():
     from app.web.server import run_web as _run_web
     _run_web(host="0.0.0.0", port=8080)
+
+async def warning_decay_job(ctx):
+    await asyncio.to_thread(decay_warnings)
 
 async def audit_cleanup_job(ctx):
     await asyncio.to_thread(cleanup_audit)
@@ -69,6 +72,7 @@ def main():
     if apply_pending_restore():
         logger.warning('Database restored from staged backup on startup')
     init_db()
+    decay_warnings()
 
     # 启动 Web 管理后台（守护线程）
     web_thread = threading.Thread(target=run_web, name="web", daemon=True)
@@ -91,6 +95,7 @@ def main():
 
     application.add_handler(CommandHandler('help', help_command))
     application.add_handler(message_handler)
+    application.job_queue.run_repeating(warning_decay_job, interval=60)
     application.job_queue.run_repeating(audit_cleanup_job, interval=3600, first=20)
     logger.info("Bot started. Polling for updates...")
     application.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
