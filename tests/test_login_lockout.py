@@ -53,3 +53,41 @@ class LoginLockoutTests(unittest.TestCase):
                 ((datetime.now() - timedelta(minutes=16)).isoformat(" "),),
             )
         self.assert_first_failure()
+
+    def test_login_uses_forwarded_client_only_from_trusted_proxy(self):
+        from waitress.adjustments import Adjustments
+        from waitress.proxy_headers import proxy_headers_middleware
+
+        from app.web.server import app, get_login_attempt_state, run_web
+
+        with patch.dict("os.environ", {"TRUSTED_PROXY_IP": "172.20.0.1"}), patch("waitress.serve") as serve:
+            run_web()
+        options = Adjustments(**serve.call_args.kwargs)
+        proxied_app = proxy_headers_middleware(
+            app.wsgi_app,
+            trusted_proxy=options.trusted_proxy,
+            trusted_proxy_count=options.trusted_proxy_count,
+            trusted_proxy_headers=options.trusted_proxy_headers,
+            clear_untrusted=options.clear_untrusted_proxy_headers,
+        )
+        with patch.object(app, "wsgi_app", proxied_app):
+            for peer in ("172.20.0.1", "192.0.2.10"):
+                response = self.client.post(
+                    "/login",
+                    data={"password": "wrong", "_csrf_token": "test-csrf-token"},
+                    headers={"X-Forwarded-For": "192.0.2.99, 198.51.100.7"},
+                    environ_overrides={"REMOTE_ADDR": peer},
+                )
+                self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(get_login_attempt_state("198.51.100.7"), (1, 0))
+        self.assertEqual(get_login_attempt_state("192.0.2.10"), (1, 0))
+        self.assertEqual(get_login_attempt_state("172.20.0.1"), (0, 0))
+        self.assertEqual(get_login_attempt_state("192.0.2.99"), (0, 0))
+
+    def test_wildcard_proxy_is_rejected(self):
+        from app.web.server import run_web
+
+        with patch.dict("os.environ", {"TRUSTED_PROXY_IP": "*"}):
+            with self.assertRaisesRegex(ValueError, "TRUSTED_PROXY_IP"):
+                run_web()

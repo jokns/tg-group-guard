@@ -5,6 +5,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 import logging
 from contextlib import closing
 from math import ceil
+from ipaddress import ip_address
 import base64
 import io
 import tempfile
@@ -97,11 +98,7 @@ def verify_password(pwd: str) -> bool:
     return check_password_hash(ADMIN_PASSWORD_HASH, pwd)
 
 def get_client_ip():
-    """获取真实客户端 IP（支持反向代理）"""
-    if request.remote_addr in ("127.0.0.1", "::1") and request.headers.get("X-Forwarded-For"):
-        return request.headers.get("X-Forwarded-For").split(",")[0].strip()
-    if request.remote_addr in ("127.0.0.1", "::1") and request.headers.get("X-Real-Ip"):
-        return request.headers.get("X-Real-Ip").strip()
+    """Waitress 在确认代理可信后，将客户端地址写入 REMOTE_ADDR。"""
     return request.remote_addr
 
 def _login_attempt_state(row, now):
@@ -942,4 +939,18 @@ def api_stats():
 
 def run_web(host="0.0.0.0", port=8080):
     from waitress import serve
-    serve(app, host=host, port=port, threads=8)
+    proxy_ip = os.getenv("TRUSTED_PROXY_IP", "").strip()
+    if proxy_ip:
+        try:
+            proxy_ip = str(ip_address(proxy_ip))
+        except ValueError:
+            raise ValueError("TRUSTED_PROXY_IP 必须是单个代理 IP 地址") from None
+
+    proxy_options = {}
+    if proxy_ip:
+        proxy_options = {
+            "trusted_proxy": proxy_ip,
+            "trusted_proxy_count": 1,
+            "trusted_proxy_headers": {"x-forwarded-for"},
+        }
+    serve(app, host=host, port=port, threads=8, clear_untrusted_proxy_headers=True, **proxy_options)
