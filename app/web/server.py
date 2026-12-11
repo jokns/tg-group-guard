@@ -11,9 +11,9 @@ from flask import send_file
 from app.database import DB_PATH
 from app.db_maintenance import RETENTION_CHOICES, RESTORE_PATH, backup_database, validate_backup, clear_all_logs
 from functools import wraps
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, abort
-from app.database import get_conn, get_setting, set_setting
+from app.database import decay_warnings, get_conn, get_setting, set_setting
 from app.config import Config
 from app.audit import audit
 from app.verification_web import verification_url, turnstile_ready, telegram_identity, verify_and_claim, finish_challenge, apply_verification
@@ -52,8 +52,7 @@ def inject_version():
     if APP_VERSION:
         version = APP_VERSION
     else:
-        from datetime import datetime, timedelta
-        version = f'v{(datetime.utcnow() + timedelta(hours=8)).strftime("%Y%m%d")}-dev'
+        version = f'v{(datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y%m%d")}-dev'
     return dict(app_version=version)
 
 def _load_admin_password_hash():
@@ -292,40 +291,48 @@ def dashboard():
 @app.route("/violations")
 @login_required
 def violations():
-    page = request.args.get("page", 1, type=int)
+    page = max(1, request.args.get("page", 1, type=int))
     per_page = 20
-    offset = (page - 1) * per_page
     search = request.args.get("search", "")
+    today = datetime.now(timezone.utc).date().isoformat()
+    selected_date = request.args.get("date", "")
+    conditions = []
+    params = []
+    if selected_date:
+        try:
+            selected_date = date.fromisoformat(selected_date).isoformat()
+        except ValueError:
+            abort(400, description="请选择有效日期")
+        conditions.append("date(v.created_at) = ?")
+        params.append(selected_date)
+    if search:
+        conditions.append("(v.reason LIKE ? OR v.message_text LIKE ?)")
+        params.extend((f"%{search}%", f"%{search}%"))
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
 
     conn = get_conn()
-    c = conn.cursor()
-
-    if search:
-        c.execute("""
+    try:
+        dates = conn.execute("""
+            SELECT DISTINCT date(created_at) AS day
+            FROM violations WHERE date(created_at) < ? ORDER BY day DESC
+        """, (today,)).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) FROM violations v {where}", params).fetchone()[0]
+        total_pages = (total + per_page - 1) // per_page
+        page = min(page, max(1, total_pages))
+        rows = conn.execute(f"""
             SELECT v.*, u.username FROM violations v
             LEFT JOIN users u ON v.user_id = u.user_id
-            WHERE v.reason LIKE ? OR v.message_text LIKE ?
-            ORDER BY v.created_at DESC LIMIT ? OFFSET ?
-        """, (f"%{search}%", f"%{search}%", per_page, offset))
-        rows = c.fetchall()
-        c.execute("""
-            SELECT COUNT(*) FROM violations
-            WHERE reason LIKE ? OR message_text LIKE ?
-        """, (f"%{search}%", f"%{search}%"))
-        total = c.fetchone()[0]
-    else:
-        c.execute("""
-            SELECT v.*, u.username FROM violations v
-            LEFT JOIN users u ON v.user_id = u.user_id
-            ORDER BY v.created_at DESC LIMIT ? OFFSET ?
-        """, (per_page, offset))
-        rows = c.fetchall()
-        c.execute("SELECT COUNT(*) FROM violations")
-        total = c.fetchone()[0]
+            {where}
+            ORDER BY v.created_at DESC, v.id DESC LIMIT ? OFFSET ?
+        """, (*params, per_page, (page - 1) * per_page)).fetchall()
+    finally:
+        conn.close()
 
-    conn.close()
-    total_pages = (total + per_page - 1) // per_page
-    return render_template("violations.html", rows=rows, page=page, total_pages=total_pages, search=search, total=total)
+    return render_template(
+        "violations.html", rows=rows, page=page, total_pages=total_pages,
+        search=search, total=total, selected_date=selected_date,
+        today=today, history_dates=[row["day"] for row in dates],
+    )
 
 @app.route("/users")
 @login_required
@@ -376,7 +383,10 @@ def audit_page():
     else:
         rows=c.execute('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200').fetchall()
     c.close()
-    return render_template('audit.html',rows=rows,category=category,datetime=datetime)
+    return render_template(
+        'audit.html', rows=rows, datetime=datetime, utc=timezone.utc,
+        log_retention_days=get_setting("log_retention_days", "7"),
+    )
 
 @app.route("/verify", methods=["GET"])
 def public_verify_page():
@@ -573,6 +583,14 @@ def settings():
         # Reject partial/misrouted submissions; missing checkboxes must not disable every feature.
         if data.get("settings_form_marker") != "robot_configuration":
             abort(400, description="无效的配置表单，请刷新页面后重试")
+        warning_decay_days = data.get("warning_decay_days")
+        if warning_decay_days is not None:
+            try:
+                warning_decay_days = int(warning_decay_days)
+            except ValueError:
+                abort(400, description="警告扣减天数必须是 0 到 36500 之间的整数")
+            if not 0 <= warning_decay_days <= 36500:
+                abort(400, description="警告扣减天数必须是 0 到 36500 之间的整数")
         # 处理密码：留空则不修改
         new_password = data.get("admin_password", "").strip()
         if new_password:
@@ -586,6 +604,9 @@ def settings():
         # 保存到数据库（即时生效，无需重启）
         set_setting("verify_timeout", verify_timeout)
         set_setting("max_warnings", max_warnings)
+        if warning_decay_days is not None:
+            set_setting("warning_decay_days", str(warning_decay_days))
+            decay_warnings()
         audit("web_admin",get_client_ip(),"settings_changed")
         set_setting("mute_duration", mute_duration)
         warning_limit_action = data.get('warning_limit_action', 'ban')
@@ -678,6 +699,7 @@ def settings():
                            user_whitelist=user_whitelist,
                            verify_timeout=db_verify_timeout, max_warnings=db_max_warnings,
                            mute_duration=db_mute_duration,
+                           warning_decay_days=get_setting("warning_decay_days", "0"),
                            warning_limit_action=get_setting('warning_limit_action', 'ban'),
                            verification_mode=get_setting('verification_mode', 'math'),
                            math_difficulty=get_setting('math_difficulty', 'medium'),

@@ -167,7 +167,7 @@ async def on_answer(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
         await q.answer('批准失败，请稍后重试',show_alert=True);return
     conn=get_conn()
     conn.execute("UPDATE join_requests SET status='passed' WHERE chat_id=? AND user_id=? AND token=?",(chat_id,user_id,token))
-    conn.execute("INSERT OR REPLACE INTO users(user_id,username,passed_verification) VALUES(?,?,1)",(user_id,q.from_user.username))
+    conn.execute("INSERT INTO users(user_id,username,passed_verification) VALUES(?,?,1) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username, passed_verification=1",(user_id,q.from_user.username))
     conn.commit();conn.close()
     await q.answer('验证成功')
     try:await q.edit_message_text('✅ 验证成功，已批准入群。')

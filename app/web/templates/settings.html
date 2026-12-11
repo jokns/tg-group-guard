@@ -48,6 +48,11 @@
                 </div>
             </div>
             <div class="mb-3">
+                <label class="form-label" for="warning_decay_days">警告自动扣减间隔（天）</label>
+                <input type="number" name="warning_decay_days" id="warning_decay_days" class="form-control" value="{{ warning_decay_days }}" min="0" max="36500" required>
+                <div class="form-text">每连续满指定天数未新增警告，扣减 1 次，最低为 0。已有警告也适用。填 0 关闭。</div>
+            </div>
+            <div class="mb-3">
                 <label class="form-label">管理后台密码</label>
                 <input type="password" name="admin_password" class="form-control" placeholder="留空则不变" autocomplete="new-password">
                 <div class="form-text">当前密码已隐藏，输入新密码可修改</div>
