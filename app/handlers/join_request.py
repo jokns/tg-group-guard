@@ -1,4 +1,5 @@
 from app.audit import audit
+from app.telegram_audit import audit_telegram
 import random
 import secrets
 import time
@@ -81,6 +82,7 @@ async def kick_member(chat_id: int, user_id: int, context: ContextTypes.DEFAULT_
     try:
         await context.bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
         await context.bot.unban_chat_member(chat_id=chat_id, user_id=user_id)
+        audit_telegram("remove_member", {"chat_id": chat_id, "user_id": user_id}, True)
     except Exception as e:
         logger.warning(f"Kick member failed: {e}")
 
@@ -439,6 +441,7 @@ async def verification_callback(update: Update, context: ContextTypes.DEFAULT_TY
         conn.commit()
         conn.close()
         
+        audit("system", "bot", "verification_passed", user_id, f"chat={chat_id}")
         await query.answer("验证成功")
         await query.edit_message_text("✅ 验证通过！你现在可以在群里正常发言了。")
         from app.handlers.media_guard import mark_observation
@@ -469,6 +472,7 @@ async def verification_callback(update: Update, context: ContextTypes.DEFAULT_TY
         c.execute("UPDATE direct_join_verifications SET status='failed' WHERE session_id=? AND status='pending'",(session_id,))
         conn.commit();conn.close()
         start_cooldown(chat_id,user_id)
+        audit("system", "bot", "verification_failed", user_id, f"chat={chat_id}")
         await query.edit_message_text("❌ 两次回答错误，验证失败。10 分钟后可重新加入再试。")
         await kick_member(chat_id,user_id,context)
         if direct and direct['message_id']:

@@ -6,6 +6,8 @@ from telegram import Update, ChatPermissions, MessageEntity
 from telegram.ext import ContextTypes, MessageHandler, filters
 from app.database import get_conn, get_setting, parse_warning_decay_days, record_violation
 from app.config import Config
+from app.audit import audit
+from app.telegram_audit import audit_telegram
 
 def _get_max_warnings():
     val = get_setting("max_warnings", "")
@@ -272,7 +274,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         logger.error(f"Delete msg failed: {e}")
     
-    warnings = record_violation(user.id, user.username, chat_id, text[:500], reason)
+    warnings = record_violation(user.id, user.username, chat_id, text, reason)
+    audit(
+        "violation", "bot", "content_violation", user.id,
+        f"群组编号：{chat_id} · 消息编号：{update.message.message_id} · 警告次数：{warnings}",
+    )
 
     mention = user.mention_html()
     
@@ -316,6 +322,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
 
+            if action == "kick":
+                audit_telegram("remove_member", {"chat_id": chat_id, "user_id": user.id}, True)
             await _clear_warning_messages(context, chat_id, user.id)
             action_text = ('已被踢出群组（允许重新加入）' if action == 'kick'
                            else '已被永久封禁并移出群组（禁止重新加入）')
@@ -362,6 +370,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_flood_violation(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int, user, reason: str, is_admin: bool = False):
     """处理刷屏违规"""
     logger.info(f"Antiflood triggered by {user.id}: {reason}")
+    audit(
+        "violation", "bot", "flood_violation", user.id,
+        f"群组编号：{chat_id} · 消息编号：{update.message.message_id} · {reason}",
+    )
     try:
         await update.message.delete()
     except Exception as e:
@@ -378,6 +390,7 @@ async def handle_flood_violation(update: Update, context: ContextTypes.DEFAULT_T
         try:
             await context.bot.ban_chat_member(chat_id, user.id)
             await context.bot.unban_chat_member(chat_id, user.id)
+            audit_telegram("remove_member", {"chat_id": chat_id, "user_id": user.id}, True)
             await context.bot.send_message(chat_id, f"🚫 {mention} 因刷屏已被移出群组。", parse_mode="HTML", disable_web_page_preview=True)
         except Exception as e:
             logger.error(f"Kick flood user failed: {e}")

@@ -12,6 +12,7 @@ from app.handlers.join_approval import request_handler, start_handler, answer_ha
 from app.handlers.admin_commands import get_admin_handlers
 from app.handlers.admin_panel import handlers as admin_panel_handlers
 from app.audit import cleanup as cleanup_audit
+from app.telegram_audit import AuditedTelegramRequest
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
@@ -80,7 +81,7 @@ def main():
     logger.info("Web admin panel started on http://0.0.0.0:8080")
 
     # 在主线程启动 Telegram Bot（需要信号处理器）
-    application = ApplicationBuilder().token(Config.BOT_TOKEN).post_init(register_command_menu).build()
+    application = ApplicationBuilder().token(Config.BOT_TOKEN).request(AuditedTelegramRequest()).post_init(register_command_menu).build()
     application.add_handler(request_handler)
     application.add_handler(start_handler)
     application.add_handler(answer_handler)

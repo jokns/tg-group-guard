@@ -55,3 +55,15 @@ class ModerationPageTests(unittest.TestCase):
             self.assertIn(message, page)
         for message in ("verification_started", "chat=-100", "rows=1", ">bot<"):
             self.assertNotIn(message, page)
+
+    def test_audit_filters_bot_operations_by_chinese_action_label(self):
+        for user_id in range(51):
+            audit("bot", "bot", "banChatMember", user_id, "成功 · 群组或会话编号：-100")
+        audit("violation", "bot", "flood_violation", 100, "群组编号：-100")
+        response = self.client.get("/audit", query_string={"category": "bot", "search": "封禁", "page": 2})
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn("共 51 条日志", page)
+        self.assertIn("2 / 2", page)
+        self.assertIn("封禁用户", page)
+        self.assertNotIn("刷屏违规", page)
