@@ -34,12 +34,35 @@ docker run -d --name tg-group-guard --restart always \
 
 已构建的镜像应包含所需的静态资源。从当前仓库部署改动时，使用上面的源码构建步骤。
 
-## 升级现有部署
+## 保留数据升级现有部署
 
-1. 备份 `.env` 和 `data/`。可通过后台导出数据库，或先停止容器再复制完整数据目录。
-2. 更新源码并保留原有配置和数据。轮询模式下，同一个 Bot Token 同时只运行一个容器。
-3. 如果新源码目录缺少 [Web 静态资源](web-assets.md)，先运行 `bash download-web-assets.sh`。
-4. 运行 `docker compose up -d --build`，随后检查 Docker 日志和后台登录。
+仓库的 Compose 配置从当前目录的 `.env` 加载配置，并把宿主机的 `./data/` 挂载到容器的 `/data`。升级时保留这两项，原有设置、违规记录和 SQLite 数据会继续使用。以下步骤适用于该挂载方式。
+
+1. 在旧部署目录确认 `.env` 和 `data/` 存在。停止容器后，将两项一起备份到 Web 站点目录之外，尤其是部署在宝塔网站目录下时。下面的备份命令适用于仓库默认的容器名称：
+
+   ```bash
+   docker stop tg-group-guard
+   backup_dir="$(mktemp -d /var/tmp/tg-group-guard-backup.XXXXXXXX)" &&
+     cp -a -- .env data "$backup_dir/" &&
+     printf '备份目录：%s\n' "$backup_dir"
+   ```
+
+   确认命令成功后再继续。如果容器已停止，可直接运行备份部分。如果使用自定义数据库路径或挂载位置，先确认并备份实际的数据目录。
+
+2. 更新源码。在原目录更新时保留原有 `.env` 和 `data/`。如果换到新目录部署，先将备份中的 `.env` 和完整的 `data/` 复制到新目录的 Compose 文件旁。新目录缺少 [Web 静态资源](web-assets.md) 时，先执行 `bash download-web-assets.sh`。
+
+3. 在更新后的部署目录执行以下命令。只有确认 `tg-group-guard-backup` 是可以删除的旧容器时，才执行删除它的那一行。`docker builder prune -af` 会清理当前 Docker 构建器的所有未使用缓存，包括其他项目的缓存。只想为本项目无缓存重建时，可以跳过该行。
+
+   ```bash
+   docker stop tg-group-guard 2>/dev/null || true
+   docker rm -f tg-group-guard 2>/dev/null || true
+   docker rm -f tg-group-guard-backup 2>/dev/null || true
+   docker builder prune -af
+   docker compose build --no-cache --pull bot && \
+     docker compose up -d --no-deps bot
+   ```
+
+4. 运行 `docker compose logs --tail=100 bot`，确认机器人和 Web 后台启动。登录后检查原有设置和违规记录。若构建或启动失败，保留已备份的 `.env` 和 `data/`，排查错误后再重试。
 
 ## 环境变量
 
