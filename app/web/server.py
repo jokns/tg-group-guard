@@ -3,6 +3,8 @@ import sqlite3
 import secrets
 from werkzeug.security import generate_password_hash, check_password_hash
 import logging
+from contextlib import closing
+from math import ceil
 import base64
 import io
 import tempfile
@@ -102,62 +104,49 @@ def get_client_ip():
         return request.headers.get("X-Real-Ip").strip()
     return request.remote_addr
 
-def get_login_attempt(ip: str):
-    """获取某 IP 的登录尝试记录"""
-    conn = get_conn()
-    c = conn.cursor()
-    c.execute("SELECT * FROM login_attempts WHERE ip = ?", (ip,))
-    row = c.fetchone()
-    conn.close()
-    return row
+def _login_attempt_state(row, now):
+    if not row:
+        return 0, 0
+    if row["locked_until"]:
+        remaining = ceil((datetime.fromisoformat(row["locked_until"]) - now).total_seconds())
+        return (row["attempts"], remaining) if remaining > 0 else (0, 0)
+    if datetime.fromisoformat(row["last_attempt"]) <= now - timedelta(minutes=LOCKOUT_MINUTES):
+        return 0, 0
+    return row["attempts"], 0
+
+
+def get_login_attempt_state(ip):
+    with closing(get_conn()) as conn:
+        row = conn.execute("SELECT * FROM login_attempts WHERE ip = ?", (ip,)).fetchone()
+    return _login_attempt_state(row, datetime.now())
+
 
 def record_login_attempt(ip: str, success: bool = False):
-    """记录登录尝试"""
-    conn = get_conn()
-    c = conn.cursor()
-    now = datetime.now()
+    """原子地更新同一个 IP 的失败记录，返回失败次数和剩余锁定秒数。"""
+    with closing(get_conn()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = datetime.now()
+        row = conn.execute("SELECT * FROM login_attempts WHERE ip = ?", (ip,)).fetchone()
+        attempts, lock_seconds = _login_attempt_state(row, now)
+        if lock_seconds:
+            return attempts, lock_seconds
+        if success:
+            conn.execute("DELETE FROM login_attempts WHERE ip = ?", (ip,))
+            return 0, 0
 
-    if success:
-        # 登录成功，清除记录
-        c.execute("DELETE FROM login_attempts WHERE ip = ?", (ip,))
-    else:
-        row = get_login_attempt(ip)
-        if row:
-            new_attempts = row["attempts"] + 1
-            locked_until = None
-            if new_attempts >= MAX_LOGIN_ATTEMPTS:
-                locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
-                logger.warning(f"IP {ip} locked until {locked_until} after {new_attempts} failed attempts")
-            c.execute("""
-                UPDATE login_attempts
-                SET attempts = ?, locked_until = ?, last_attempt = ?
-                WHERE ip = ?
-            """, (new_attempts, locked_until, now, ip))
-        else:
-            c.execute("""
-                INSERT INTO login_attempts (ip, attempts, last_attempt)
-                VALUES (?, 1, ?)
-            """, (ip, now))
-    conn.commit()
-    conn.close()
-
-def is_ip_locked(ip: str):
-    """检查 IP 是否被锁定"""
-    row = get_login_attempt(ip)
-    if not row or not row["locked_until"]:
-        return False, 0
-    locked_until = datetime.fromisoformat(row["locked_until"]) if isinstance(row["locked_until"], str) else row["locked_until"]
-    if datetime.now() < locked_until:
-        remaining = int((locked_until - datetime.now()).total_seconds())
-        return True, remaining
-    return False, 0
-
-def get_remaining_attempts(ip: str):
-    """获取剩余尝试次数"""
-    row = get_login_attempt(ip)
-    if not row:
-        return MAX_LOGIN_ATTEMPTS
-    return max(0, MAX_LOGIN_ATTEMPTS - row["attempts"])
+        attempts += 1
+        locked_until = None
+        if attempts >= MAX_LOGIN_ATTEMPTS:
+            locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
+            lock_seconds = LOCKOUT_MINUTES * 60
+            logger.warning("IP %s locked until %s after %s failed attempts", ip, locked_until, attempts)
+        conn.execute("""
+            INSERT INTO login_attempts (ip, attempts, locked_until, last_attempt)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(ip) DO UPDATE SET attempts = excluded.attempts,
+                locked_until = excluded.locked_until, last_attempt = excluded.last_attempt
+        """, (ip, attempts, locked_until.isoformat(" ") if locked_until else None, now.isoformat(" ")))
+        return attempts, lock_seconds
 
 def login_required(f):
     @wraps(f)
@@ -170,13 +159,13 @@ def login_required(f):
 @app.route("/login", methods=["GET", "POST"])
 def login():
     ip = get_client_ip()
-    locked, remaining_seconds = is_ip_locked(ip)
+    attempts, remaining_seconds = get_login_attempt_state(ip)
 
-    if locked:
+    if remaining_seconds:
         flash(f"登录过于频繁，请 {remaining_seconds // 60} 分 {remaining_seconds % 60} 秒后再试", "danger")
         return render_template("login.html", locked=True, remaining_seconds=remaining_seconds)
 
-    remaining = get_remaining_attempts(ip)
+    remaining = MAX_LOGIN_ATTEMPTS - attempts
 
     if request.method == "POST":
         pwd = request.form.get("password", "")
@@ -188,16 +177,17 @@ def login():
                 session["pending_2fa"] = True
                 return redirect(url_for("verify_2fa"))
             # 未启用 TOTP，直接登录
-            record_login_attempt(ip, success=True)
+            _, remaining_seconds = record_login_attempt(ip, success=True)
+            if remaining_seconds:
+                return render_template("login.html", locked=True, remaining_seconds=remaining_seconds)
             session["logged_in"] = True
             audit("system",ip,"web_login_success")
             return redirect(url_for("dashboard"))
         else:
-            record_login_attempt(ip, success=False)
+            attempts, remaining_seconds = record_login_attempt(ip)
             audit("system",ip,"web_login_failed")
-            remaining = get_remaining_attempts(ip)
-            if remaining == 0:
-                locked, remaining_seconds = is_ip_locked(ip)
+            remaining = MAX_LOGIN_ATTEMPTS - attempts
+            if remaining_seconds:
                 flash(f"密码错误。登录过于频繁，已锁定 {LOCKOUT_MINUTES} 分钟", "danger")
                 return render_template("login.html", locked=True, remaining_seconds=remaining_seconds)
             else:
@@ -227,7 +217,9 @@ def verify_2fa():
     if request.method == "POST":
         code = request.form.get("code", "").strip()
         if totp.verify(code):
-            record_login_attempt(ip, success=True)
+            _, remaining_seconds = record_login_attempt(ip, success=True)
+            if remaining_seconds:
+                return render_template("login.html", locked=True, remaining_seconds=remaining_seconds)
             session.pop("pending_2fa", None)
             session["logged_in"] = True
             audit("system",ip,"web_login_success")
