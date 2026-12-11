@@ -1,5 +1,7 @@
 # TG Group Guard 防广告增强版（源码修改）
 
+> 历史版本说明。当前部署步骤见 [Docker 部署指南](../deployment/README.md)。
+
 ## 安装
 1. 备份原目录中的 `.env` 和 `data/`；不要覆盖现有 SQLite 数据。
 2. 将本压缩包解压到新目录，复制原 `.env` 与 `data/`。

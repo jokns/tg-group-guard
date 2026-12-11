@@ -89,8 +89,8 @@ server {
 ## 五、部署与验证
 
 ```bash
-cd /www/wwwroot/tgxbot/tg-group-guard-main
-# 合并 PR 并更新代码后：
+# 在更新后的仓库根目录执行
+bash download-web-assets.sh
 docker compose up -d --build
 docker compose logs -f --tail=100
 ```
