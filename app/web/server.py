@@ -19,6 +19,7 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from app.database import decay_warnings, get_conn, get_setting, set_setting
 from app.config import Config
 from app.audit import audit
+from app.telegram_audit import ACTION_NAMES
 from app.verification_web import verification_url, turnstile_ready, telegram_identity, verify_and_claim, finish_challenge, apply_verification
 
 import pyotp
@@ -365,16 +366,42 @@ def end_user_observation(user_id):
 @app.route('/audit')
 @login_required
 def audit_page():
-    category=request.args.get('category','')
-    c=get_conn()
-    if category in ('system','web_admin','tg_admin'):
-        rows=c.execute('SELECT * FROM audit_logs WHERE category=? ORDER BY id DESC LIMIT 200',(category,)).fetchall()
-    else:
-        rows=c.execute('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200').fetchall()
-    c.close()
+    categories = {
+        "bot": "机器人操作", "violation": "违规事件", "system": "系统日志",
+        "web_admin": "网页管理员", "tg_admin": "群组管理员",
+    }
+    actions = {**ACTION_NAMES, "content_violation": "内容违规", "flood_violation": "刷屏违规"}
+    category = request.args.get("category", "")
+    search = request.args.get("search", "").strip()[:100]
+    page = max(1, request.args.get("page", 1, type=int))
+    per_page = 50
+    clauses = []
+    params = []
+    if category in categories:
+        clauses.append("category = ?")
+        params.append(category)
+    if search:
+        matching_actions = [key for key, label in actions.items() if search in label]
+        fields = ["actor LIKE ?", "action LIKE ?", "target LIKE ?", "detail LIKE ?"]
+        params.extend([f"%{search}%"] * len(fields))
+        if matching_actions:
+            placeholders = ", ".join("?" for _ in matching_actions)
+            fields.append(f"action IN ({placeholders})")
+            params.extend(matching_actions)
+        clauses.append("(" + " OR ".join(fields) + ")")
+    where = "WHERE " + " AND ".join(clauses) if clauses else ""
+    with closing(get_conn()) as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM audit_logs {where}", params).fetchone()[0]
+        total_pages = max(1, (total + per_page - 1) // per_page)
+        page = min(page, total_pages)
+        rows = conn.execute(
+            f"SELECT * FROM audit_logs {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*params, per_page, (page - 1) * per_page),
+        ).fetchall()
     return render_template(
-        'audit.html', rows=rows, datetime=datetime, utc=timezone.utc,
-        log_retention_days=get_setting("log_retention_days", "7"),
+        "audit.html", rows=rows, datetime=datetime, utc=timezone.utc, category=category,
+        categories=categories, actions=actions, search=search, total=total,
+        page=page, total_pages=total_pages, log_retention_days=get_setting("log_retention_days", "7"),
     )
 
 @app.route("/verify", methods=["GET"])
@@ -423,6 +450,7 @@ def complete_public_verification():
             apply_verification(row, user_id)
         except Exception:
             finish_challenge(challenge, "failed")
+            audit("system", "bot", "verification_failed", user_id, f"chat={row['chat_id']}")
             raise
         finish_challenge(challenge, "passed")
         return jsonify(ok=True, message="✅ 验证成功，已完成入群审核。")

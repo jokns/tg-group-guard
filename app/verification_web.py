@@ -90,17 +90,26 @@ def verify_turnstile(token, remote_ip=None):
 
 
 def telegram_api(method, **params):
+    from app.telegram_audit import ACTION_NAMES, audit_telegram
     req = urllib.request.Request(
         f"https://api.telegram.org/bot{Config.BOT_TOKEN}/{method}",
         data=json.dumps(params).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=12) as response:
-        result = json.load(response)
-    if result.get("ok") is not True:
-        raise RuntimeError(f"Telegram {method} failed: {result.get('description', 'unknown')}")
-    return result.get("result")
+    try:
+        with urllib.request.urlopen(req, timeout=12) as response:
+            result = json.load(response)
+        if result.get("ok") is not True:
+            raise RuntimeError(f"Telegram {method} failed: {result.get('description', 'unknown')}")
+    except Exception:
+        if method in ACTION_NAMES:
+            audit_telegram(method, params, False)
+        raise
+    value = result.get("result")
+    if method in ACTION_NAMES:
+        audit_telegram(method, params, value is not False, value)
+    return value
 
 
 def get_pending_session(user_id, challenge):
@@ -247,4 +256,6 @@ def apply_verification(row, user_id):
         notify_verified(chat_id, user_id)
     except Exception:
         log.exception("Could not queue welcome chat=%s user=%s", chat_id, user_id)
+    from app.audit import audit
+    audit("system", "bot", "verification_passed", user_id, f"chat={chat_id}")
     log.info("Turnstile verification passed chat=%s user=%s kind=%s", chat_id, user_id, row["kind"])

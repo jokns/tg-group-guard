@@ -1,3 +1,4 @@
+from app.audit import audit
 """先申请、私聊验证、后批准；SQLite 持久化，支持容器重启。"""
 import hashlib
 import hmac
@@ -62,6 +63,7 @@ async def on_request(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
         markup=InlineKeyboardMarkup([[InlineKeyboardButton('🌐 打开验证网页',web_app=WebAppInfo(url=f'{verification_url()}/verify?challenge={challenge}'))]])
     else:
         text,markup=_challenge(req.chat.id,req.from_user.id)
+    audit("system", "bot", "verification_started", req.from_user.id, f"chat={req.chat.id}")
     try:
         await ctx.bot.send_message(chat_id=req.user_chat_id,text=text,reply_markup=markup)
     except Exception as exc:
@@ -136,6 +138,7 @@ async def on_answer(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
         conn.close();await q.answer('验证已失效，请重新申请',show_alert=True);return
     if row['expires_at']<int(time.time()):
         conn.execute("UPDATE join_requests SET status='timeout' WHERE chat_id=? AND user_id=?",(chat_id,user_id));conn.commit();conn.close()
+        audit("system", "bot", "verification_timeout", user_id, f"chat={chat_id}")
         try:await ctx.bot.decline_chat_join_request(chat_id,user_id)
         except Exception:log.exception('拒绝超时申请失败')
         await q.answer('验证超时',show_alert=True);return
@@ -145,6 +148,7 @@ async def on_answer(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
             conn.execute("UPDATE join_requests SET status='failed',attempts=? WHERE chat_id=? AND user_id=?",(attempts,chat_id,user_id))
             conn.commit();conn.close()
             start_cooldown(chat_id,user_id)
+            audit("system", "bot", "verification_failed", user_id, f"chat={chat_id}")
             try:await ctx.bot.decline_chat_join_request(chat_id,user_id)
             except Exception:log.exception('拒绝错误答案申请失败')
             await q.answer('两次回答错误，请 10 分钟后重试',show_alert=True)
@@ -169,6 +173,7 @@ async def on_answer(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
     conn.execute("UPDATE join_requests SET status='passed' WHERE chat_id=? AND user_id=? AND token=?",(chat_id,user_id,token))
     conn.execute("INSERT INTO users(user_id,username,passed_verification) VALUES(?,?,1) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username, passed_verification=1",(user_id,q.from_user.username))
     conn.commit();conn.close()
+    audit('system', 'bot', 'verification_passed', user_id, f'chat={chat_id}')
     await q.answer('验证成功')
     try:await q.edit_message_text('✅ 验证成功，已批准入群。')
     except Exception:pass
@@ -179,6 +184,7 @@ async def cleanup(ctx:ContextTypes.DEFAULT_TYPE):
     conn.close()
     from app.handlers.join_request import kick_member
     for item in expired:
+        audit("system", "bot", "verification_timeout", item["user_id"], f"chat={item['chat_id']}")
         await kick_member(item['chat_id'],item['user_id'],ctx)
         conn=get_conn()
         conn.execute("UPDATE direct_join_verifications SET status='timeout' WHERE session_id=? AND status='pending'",(item['session_id'],))
@@ -193,6 +199,7 @@ async def cleanup(ctx:ContextTypes.DEFAULT_TYPE):
     conn.execute("DELETE FROM image_fingerprints WHERE created_at<?",(int(time.time())-7*86400,))
     conn.commit();conn.close()
     for r in rows:
+        audit("system", "bot", "verification_timeout", r["user_id"], f"chat={r['chat_id']}")
         try:await ctx.bot.decline_chat_join_request(r['chat_id'],r['user_id'])
         except Exception:log.warning('拒绝过期申请失败 %s %s',r['chat_id'],r['user_id'])
 

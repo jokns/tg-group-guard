@@ -2,6 +2,7 @@ import logging
 from telegram import Update
 from telegram.ext import CommandHandler, ContextTypes
 from app.config import Config
+from app.telegram_audit import ADMIN_ACTOR
 from app.database import get_conn, is_chat_allowed
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,11 @@ async def ban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     try:
-        await context.bot.ban_chat_member(update.effective_chat.id, target_id)
+        actor = ADMIN_ACTOR.set(update.effective_user.id)
+        try:
+            await context.bot.ban_chat_member(update.effective_chat.id, target_id)
+        finally:
+            ADMIN_ACTOR.reset(actor)
         await update.message.reply_text(f"✅ 已封禁用户 {target_id}")
     except Exception as e:
         await update.message.reply_text(f"操作失败: {e}")
@@ -49,7 +54,11 @@ async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         user_id = int(context.args[0])
-        await context.bot.unban_chat_member(update.effective_chat.id, user_id)
+        actor = ADMIN_ACTOR.set(update.effective_user.id)
+        try:
+            await context.bot.unban_chat_member(update.effective_chat.id, user_id)
+        finally:
+            ADMIN_ACTOR.reset(actor)
         await update.message.reply_text(f"✅ 已解封用户 {user_id}")
     except Exception as e:
         await update.message.reply_text(f"操作失败: {e}")
