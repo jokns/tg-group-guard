@@ -14,6 +14,8 @@ def _items(result):
     items=[]
     for item in result or []:
         try:
+            if len(item) < 3 or not 0.90 <= float(item[2]) <= 1:
+                continue
             pts=np.asarray(item[0],dtype=float)
             if pts.shape != (4,2): continue
             word=str(item[1]).strip()
@@ -25,7 +27,7 @@ def _items(result):
     return items[:120]
 
 def candidates(result):
-    """输出 OCR 原文、行内拼接、列内拼接、相邻格子拼接（不做任意全排列）。"""
+    """只拼接同一行的相邻片段或同一列的单字。"""
     boxes=_items(result)
     if not boxes:return []
     texts=[];seen=set()
@@ -39,11 +41,13 @@ def candidates(result):
         ordered=sorted(boxes,key=lambda b: ((b[0]+b[2])/2 if vertical else (b[1]+b[3])/2))
         groups=[]
         for b in ordered:
+            if vertical and len(b[4]) != 1:
+                continue
             coord=(b[0]+b[2])/2 if vertical else (b[1]+b[3])/2
             extent=max(1,(b[2]-b[0]) if vertical else (b[3]-b[1]))
             found=None
             for g in groups:
-                if abs(coord-g[0]) <= max(extent,g[1])*0.65:
+                if abs(coord-g[0]) <= min(extent,g[1])*0.35:
                     found=g;break
             if found is None:groups.append([coord,extent,[b]])
             else:found[2].append(b)
@@ -53,23 +57,14 @@ def candidates(result):
             for b in group:
                 gap=(b[1]-last[3]) if vertical and last else ((b[0]-last[2]) if last else 0)
                 size=max(1,(b[2]-b[0]) if vertical else (b[3]-b[1]))
-                if last and gap>size*2.5:
+                if last:
+                    previous = max(1, last[2]-last[0] if vertical else last[3]-last[1])
+                    limit = min(size, previous)
+                if last and (gap > limit * 0.65 or gap < -limit * 0.2 or max(size, previous) > limit * 1.6):
                     if len(chain)>1:add(''.join(v[4] for v in chain))
                     chain=[]
                 chain.append(b);last=b
             if len(chain)>1:add(''.join(v[4] for v in chain))
-    # 按阅读顺序组合连续行；最多 4 行，减少跨区域误判
-    lines=sorted(boxes,key=lambda b:(round((b[1]+b[3])/2/35),b[0]))
-    for n in (2,3,4):
-        for i in range(max(0,len(lines)-n+1)):
-            chunk=lines[i:i+n]
-            xs=[(b[0]+b[2])/2 for b in chunk]
-            ys=[(b[1]+b[3])/2 for b in chunk]
-            widths=[max(1,b[2]-b[0]) for b in chunk]
-            heights=[max(1,b[3]-b[1]) for b in chunk]
-            # 仅拼接空间上相邻的识别框
-            if all(abs(xs[j]-xs[j-1]) <= 3*max(widths[j],widths[j-1]) and abs(ys[j]-ys[j-1]) <= 3*max(heights[j],heights[j-1]) for j in range(1,n)):
-                add(''.join(b[4] for b in chunk))
     return texts
 
 def crops(image):

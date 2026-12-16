@@ -22,9 +22,6 @@ _SEM=asyncio.Semaphore(2)
 _OCR=None
 
 def flag(key,default='1'):return get_setting(key,default)=='1'
-def mark_observation(chat_id,user_id):
-    days=max(0,min(30,int(get_setting('observation_hours','24'))))
-    conn=get_conn();conn.execute('INSERT OR REPLACE INTO member_observation VALUES(?,?,?)',(chat_id,user_id,int(time.time())+days*3600));conn.commit();conn.close()
 def observing(chat_id,user_id):
     conn=get_conn();r=conn.execute('SELECT until_ts FROM member_observation WHERE chat_id=? AND user_id=?',(chat_id,user_id)).fetchone();conn.close()
     return bool(r and r['until_ts']>time.time())
@@ -33,7 +30,7 @@ def _ocr_sync(data, smart=True):
     global _OCR
     from rapidocr_onnxruntime import RapidOCR
     from PIL import Image, ImageOps
-    from app.handlers.smart_ocr import candidates, crops
+    from app.handlers.smart_ocr import candidates
     if _OCR is None:_OCR=RapidOCR()
     image=Image.open(io.BytesIO(data))
     image=ImageOps.exif_transpose(image)
@@ -49,7 +46,6 @@ def _ocr_sync(data, smart=True):
     original=' '.join(str(item[1]) for item in (result or []) if len(item)>1)
     if not smart:return [original] if original else []
     found=candidates(result)
-    if original and original not in found:found.insert(0,original)
     return found[:48],image
 
 

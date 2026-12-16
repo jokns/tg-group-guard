@@ -159,6 +159,11 @@ def init_db():
         until_ts INTEGER NOT NULL,
         PRIMARY KEY(chat_id,user_id)
     )""")
+    if "text_only" not in {row[1] for row in c.execute("PRAGMA table_info(member_observation)")}:
+        c.execute("ALTER TABLE member_observation ADD COLUMN text_only INTEGER NOT NULL DEFAULT 0")
+    if "resume_at" not in {row[1] for row in c.execute("PRAGMA table_info(member_observation)")}:
+        c.execute("ALTER TABLE member_observation ADD COLUMN resume_at INTEGER NOT NULL DEFAULT 0")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_observation_resume ON member_observation(resume_at) WHERE resume_at > 0")
     # Add columns to existing SQLite installations without resetting data.
     for table in ("verification_sessions", "join_requests", "direct_join_verifications"):
         columns = {row[1] for row in c.execute(f"PRAGMA table_info({table})")}

@@ -220,9 +220,17 @@ def apply_verification(row, user_id):
             if not updated:
                 raise ValueError("验证正在处理中")
             try:
-                chat = telegram_api("getChat", chat_id=chat_id)
-                permissions = chat.get("permissions") or {"can_send_messages": True}
-                telegram_api("restrictChatMember", chat_id=chat_id, user_id=user_id, permissions=permissions)
+                from app.observation import observation_plan, save_observation
+                until, text_only = observation_plan()
+                if text_only:
+                    permissions = {"can_send_messages": True}
+                else:
+                    chat = telegram_api("getChat", chat_id=chat_id)
+                    permissions = chat.get("permissions") or {"can_send_messages": True}
+                telegram_api("restrictChatMember", chat_id=chat_id, user_id=user_id,
+                             permissions=permissions, use_independent_chat_permissions=True,
+                             until_date=until if text_only else 0)
+                save_observation(chat_id, user_id, until, text_only)
             except Exception:
                 with conn:
                     conn.execute("UPDATE direct_join_verifications SET status='pending' WHERE chat_id=? AND user_id=? AND session_id=? AND status='approving'", (chat_id, user_id, row["session_id"]))
@@ -231,9 +239,7 @@ def apply_verification(row, user_id):
                 conn.execute("UPDATE direct_join_verifications SET status='passed' WHERE chat_id=? AND user_id=? AND session_id=?", (chat_id, user_id, row["session_id"]))
                 conn.execute("UPDATE verification_sessions SET status='passed' WHERE id=? AND status='pending'", (row["session_id"],))
             # Preserve existing post-verification observation and clear the group prompt.
-            from app.handlers.media_guard import mark_observation
             from app.handlers.join_request import VERIFYING_USERS
-            mark_observation(chat_id, user_id)
             VERIFYING_USERS.pop((chat_id, user_id), None)
             prompt = conn.execute(
                 "SELECT message_id FROM direct_join_verifications WHERE chat_id=? AND user_id=?",

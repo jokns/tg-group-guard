@@ -4,6 +4,7 @@ import asyncio
 from telegram import Update, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
 from telegram.ext import ApplicationBuilder, CommandHandler
 from app.config import Config
+from app.observation import resume_observations
 from app.database import decay_warnings, init_db
 from app.db_maintenance import apply_pending_restore
 from app.handlers.join_request import chat_member_handler, my_chat_member_handler, verification_callback_handler
@@ -87,6 +88,7 @@ def main():
     application.add_handler(answer_handler)
     application.add_handler(chat_member_handler)
     application.add_handler(my_chat_member_handler)
+    application.job_queue.run_repeating(resume_observations, interval=5)
     application.job_queue.run_repeating(cleanup, interval=60, first=30)
     application.add_handler(verification_callback_handler)
     for handler in admin_panel_handlers:

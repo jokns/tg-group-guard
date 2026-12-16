@@ -69,11 +69,20 @@ async def callback(update:Update,ctx:ContextTypes.DEFAULT_TYPE):
         uid=int(data.split(':')[-1]);await q.answer();await q.edit_message_text(_user_card(uid) or '没有找到该用户',reply_markup=user_menu(uid));return
     if data.startswith(('guard:reset:','guard:end:')):
         _,act,raw=data.split(':');uid=int(raw)
-        c=get_conn()
-        if act=='reset':
-            c.execute('UPDATE users SET warning_count=0 WHERE user_id=?',(uid,))
-        else:c.execute('DELETE FROM member_observation WHERE user_id=?',(uid,))
-        changed=c.total_changes;c.commit();c.close()
+        if act == "reset":
+            c = get_conn()
+            c.execute("UPDATE users SET warning_count=0 WHERE user_id=?", (uid,))
+            changed = c.total_changes
+            c.commit()
+            c.close()
+        else:
+            import asyncio
+            from app.observation import end_observation
+            try:
+                changed = await asyncio.to_thread(end_observation, uid)
+            except Exception:
+                await q.answer("部分群组权限恢复失败，请检查权限后重试", show_alert=True)
+                return
         audit('tg_admin',update.effective_user.id,'reset_warnings' if act=='reset' else 'end_observation',uid,f'rows={changed}')
         await q.answer('已执行' if changed else '无可修改记录',show_alert=True)
         await q.edit_message_text((_user_card(uid) or f'用户 {uid} 暂无本地记录')+'\n\n注意：本操作不解除 Telegram 已存在的禁言。',reply_markup=user_menu(uid));return
