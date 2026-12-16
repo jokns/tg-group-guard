@@ -69,12 +69,18 @@ async def restrict_new_member(chat_id: int, user_id: int, context: ContextTypes.
         return False
 
 async def unrestrict_member(chat_id: int, user_id: int, context: ContextTypes.DEFAULT_TYPE):
+    from app.observation import observation_plan, save_observation
     try:
+        until, text_only = observation_plan()
+        if text_only:
+            permissions = ChatPermissions(can_send_messages=True)
+        else:
+            permissions = (await context.bot.get_chat(chat_id)).permissions or ChatPermissions(can_send_messages=True)
         await context.bot.restrict_chat_member(
-            chat_id=chat_id,
-            user_id=user_id,
-            permissions=(await context.bot.get_chat(chat_id)).permissions or ChatPermissions(can_send_messages=True)
+            chat_id=chat_id, user_id=user_id, permissions=permissions,
+            use_independent_chat_permissions=True, until_date=until if text_only else None,
         )
+        save_observation(chat_id, user_id, until, text_only)
     except Exception as e:
         logger.warning(f"Unrestrict member failed: {e}")
 
@@ -212,6 +218,7 @@ async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE)
         conn = get_conn()
         try:
             with conn:
+                conn.execute("DELETE FROM member_observation WHERE chat_id=? AND user_id=?", (chat.id, new.user.id))
                 conn.execute("DELETE FROM join_requests WHERE chat_id=? AND user_id=?", (chat.id, new.user.id))
                 conn.execute("DELETE FROM welcome_delivery WHERE chat_id=? AND user_id=?", (chat.id, new.user.id))
                 conn.execute(
@@ -278,8 +285,6 @@ async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE)
         approved = conn.execute("SELECT status FROM join_requests WHERE chat_id=? AND user_id=?",(chat.id,user.id)).fetchone()
         conn.close()
         if approved and approved['status'] in ('approving','passed'):
-            from app.handlers.media_guard import mark_observation
-            mark_observation(chat.id,user.id)
             await unrestrict_member(chat.id,user.id,context)
             await send_welcome(chat.id,user,context)
             return
@@ -444,8 +449,6 @@ async def verification_callback(update: Update, context: ContextTypes.DEFAULT_TY
         audit("system", "bot", "verification_passed", user_id, f"chat={chat_id}")
         await query.answer("验证成功")
         await query.edit_message_text("✅ 验证通过！你现在可以在群里正常发言了。")
-        from app.handlers.media_guard import mark_observation
-        mark_observation(chat_id,user_id)
         await unrestrict_member(chat_id, user_id, context)
         if direct and direct['message_id']:
             try: await context.bot.delete_message(chat_id,direct['message_id'])

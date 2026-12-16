@@ -356,9 +356,13 @@ def reset_user_warnings(user_id):
 @app.route("/users/<int:user_id>/end-observation", methods=["POST"])
 @login_required
 def end_user_observation(user_id):
-    conn=get_conn()
-    conn.execute("DELETE FROM member_observation WHERE user_id=?",(user_id,))
-    conn.commit();conn.close()
+    from app.observation import end_observation
+    try:
+        end_observation(user_id)
+    except Exception:
+        logger.exception("提前解除观察期失败")
+        flash("部分群组权限恢复失败，请检查机器人权限后重试", "danger")
+        return redirect(url_for("users"))
     audit("web_admin", get_client_ip(), "end_observation", user_id)
     flash(f"用户 {user_id} 的所有群组观察期已解除；不会改变入群验证禁言状态", "success")
     return redirect(url_for('users',page=request.form.get('page',1)))

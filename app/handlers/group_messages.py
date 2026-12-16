@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes, MessageHandler, filters
 from app.database import get_conn, get_setting, parse_warning_decay_days, record_violation
 from app.config import Config
 from app.audit import audit
+from app.observation import track_mute
 from app.telegram_audit import audit_telegram
 
 def _get_max_warnings():
@@ -353,6 +354,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 permissions=ChatPermissions(can_send_messages=False),
                 until_date=until_date
             )
+            track_mute(chat_id, user.id, until_date)
             decay_days = parse_warning_decay_days(get_setting("warning_decay_days", "0"))
             decay_notice = f"\n每连续 {decay_days} 天未新增违规警告，警告次数减少 1 次。" if decay_days else ""
             warning_message = await context.bot.send_message(
@@ -403,6 +405,7 @@ async def handle_flood_violation(update: Update, context: ContextTypes.DEFAULT_T
                 permissions=ChatPermissions(can_send_messages=False),
                 until_date=until_date
             )
+            track_mute(chat_id, user.id, until_date)
             await context.bot.send_message(
                 chat_id,
                 f"⚠️ {mention} 因刷屏消息已被删除并禁言 {mute_sec // 60} 分钟。",
